@@ -6,10 +6,20 @@
 # Privates Homelab-Doku-Repo: PII-Denylist aus, Secrets/Keys bleiben aktiv.
 # Nur wenn Git-Root die Marker-Datei .private-homelab-doku-repo enthält —
 # nicht bei Ordnern «doku/»/«Doku/» in anderen Repos (deren Git-Root hat keinen Marker).
+# Ergebnis wird pro Hook-Lauf einmal ermittelt (vorher: ein git-Aufruf pro Diff-Zeile,
+# unter Windows/Git-Bash ca. 0,2–0,5 s je Zeile → Minuten bei grossen Diffs).
+_PRIVATE_DOKU_REPO_CACHE=""
 _is_private_doku_repo() {
-  local root=""
-  root="$(git rev-parse --show-toplevel 2>/dev/null)" || return 1
-  [ -f "${root}/.private-homelab-doku-repo" ]
+  if [ -z "$_PRIVATE_DOKU_REPO_CACHE" ]; then
+    local root=""
+    root="$(git rev-parse --show-toplevel 2>/dev/null)" || root=""
+    if [ -n "$root" ] && [ -f "${root}/.private-homelab-doku-repo" ]; then
+      _PRIVATE_DOKU_REPO_CACHE="yes"
+    else
+      _PRIVATE_DOKU_REPO_CACHE="no"
+    fi
+  fi
+  [ "$_PRIVATE_DOKU_REPO_CACHE" = "yes" ]
 }
 
 load_scan_patterns() {
