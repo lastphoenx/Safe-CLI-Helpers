@@ -19,16 +19,23 @@ param(
     [switch]$Verbose
 )
 
-$HooksDir = Join-Path (Split-Path $PSScriptRoot -Parent) "git-hooks"
+$RepoHooksDir = Join-Path (Split-Path $PSScriptRoot -Parent) "git-hooks"
+$HooksDir = if (Test-Path "C:\cursor-hooks\denylist.txt") { "C:\cursor-hooks" } else { $RepoHooksDir }
 $DenyFile = Join-Path $HooksDir "denylist.txt"
 if (-not (Test-Path $DenyFile)) {
-    $DenyFile = Join-Path $HooksDir "denylist.local.txt"
+    $DenyFile = Join-Path $RepoHooksDir "denylist.txt"
 }
 if (-not (Test-Path $DenyFile)) {
-    Write-Error "Keine lokale Denylist: git-hooks/denylist.txt fehlt. cp denylist.example.txt denylist.txt"
+    $DenyFile = Join-Path $RepoHooksDir "denylist.local.txt"
+}
+if (-not (Test-Path $DenyFile)) {
+    Write-Error "Keine Denylist: C:\cursor-hooks\denylist.txt oder git-hooks/denylist.txt fehlt."
     exit 2
 }
 $AllowFile = Join-Path $HooksDir "allowlist.txt"
+if (-not (Test-Path $AllowFile)) {
+    $AllowFile = Join-Path $RepoHooksDir "allowlist.txt"
+}
 
 function Read-Patterns([string]$Path) {
     if (-not (Test-Path $Path)) { return @() }

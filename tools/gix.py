@@ -363,22 +363,32 @@ def remote_set(ctx, fetch_url, push_url):
 # --------------------------- pre-commit hook ---------------------------
 
 HOOKS_DIR = Path(__file__).resolve().parent.parent / "git-hooks"
+CURSOR_HOOKS_DIR = Path("C:/cursor-hooks")
+
+
+def _runtime_hooks_dir() -> Path:
+    if CURSOR_HOOKS_DIR.is_dir() and (CURSOR_HOOKS_DIR / "pre-commit").is_file():
+        return CURSOR_HOOKS_DIR
+    return HOOKS_DIR
+
+
+def _hooks_path_unix() -> str:
+    return _runtime_hooks_dir().as_posix()
+
 
 @cli.group()
 def protect():
     """Schutz-Hooks: PII/Secrets blockieren (zentrales git-hooks/)."""
     pass
 
-def _hooks_path_unix() -> str:
-    return HOOKS_DIR.as_posix()
 
 @protect.command("install")
 @click.pass_context
 def protect_install(ctx):
     """Verknüpft Repo mit zentralem PII/Secret-Hook (core.hooksPath)."""
     repo: Path = ctx.obj["repo"]
-    if not (HOOKS_DIR / "pre-commit").is_file():
-        click.echo(click.style(f"✖ Hooks nicht gefunden: {HOOKS_DIR}", fg="red"))
+    if not (_runtime_hooks_dir() / "pre-commit").is_file():
+        click.echo(click.style(f"✖ Hooks nicht gefunden: {_runtime_hooks_dir()}", fg="red"))
         sys.exit(2)
     run(["git", "config", "core.hooksPath", _hooks_path_unix()], repo)
     click.echo(click.style(f"✓ core.hooksPath → {_hooks_path_unix()}", fg="green"))

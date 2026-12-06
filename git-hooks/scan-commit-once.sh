@@ -19,6 +19,7 @@ export HOOK_DIR
 
 RED='\033[0;31m'
 NC='\033[0m'
+HOOK_LABEL="scan-commit-once"
 shopt -s nocasematch
 load_scan_patterns
 

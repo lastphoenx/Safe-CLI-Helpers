@@ -4,6 +4,7 @@
 set -eu
 
 HOOK_DIR="$(cd "$(dirname "$0")" && pwd)"
+HOOK_LABEL="pre-push"
 RED='\033[0;31m'
 YEL='\033[0;33m'
 NC='\033[0m'
@@ -29,7 +30,7 @@ while read -r local_ref local_sha remote_ref remote_sha; do
     _check_risky_filenames "$names" || exit 1
     if ! scan_commit_tree "$local_sha"; then
       echo "" >&2
-      echo -e "${YEL}Push abgebrochen.${NC} Private Daten in ausgehenden Commits gefunden." >&2
+      echo -e "${YEL}Push abgebrochen.${NC} Oben steht pro Treffer Datei, Zeile und Wort." >&2
       exit 1
     fi
     continue
@@ -39,7 +40,7 @@ while read -r local_ref local_sha remote_ref remote_sha; do
   _check_risky_filenames "$names" || exit 1
   if ! git diff "$remote_sha" "$local_sha" -U0 --no-color --no-ext-diff 2>/dev/null | scan_unified_diff; then
     echo "" >&2
-    echo -e "${YEL}Push abgebrochen.${NC} Private Daten in ausgehenden Commits gefunden." >&2
+    echo -e "${YEL}Push abgebrochen.${NC} Oben steht pro Treffer Datei, Zeile und Wort." >&2
     exit 1
   fi
 done <<< "$refs"

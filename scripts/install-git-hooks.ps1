@@ -4,34 +4,35 @@
   Aktiviert zentrale Git-Hooks (PII/Secrets) für alle Repos unter github_code.
 
 .DESCRIPTION
-  Setzt pro Repo: git config core.hooksPath -> Safe-CLI-Helpers/git-hooks
-  Einmal ausführen nach Clone/Update. Optional -Root anpassen.
+  Laufzeit-Hooks liegen auf C:/cursor-hooks (nicht OneDrive).
+  Vor der Installation: sync-hooks-to-cursor.ps1 (kopiert Skripte aus dem Repo).
 
 .EXAMPLE
+  .\sync-hooks-to-cursor.ps1
   .\install-git-hooks.ps1
   .\install-git-hooks.ps1 -Root "C:\Users\me\github_code"
 #>
 param(
-    [string]$Root = (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent)
+    [string]$Root = (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent),
+    [string]$HooksDir = "C:\cursor-hooks"
 )
 
-$HooksDir = Join-Path (Split-Path $PSScriptRoot -Parent) "git-hooks"
-$HooksDirUnix = ($HooksDir -replace '\\', '/')
+$syncScript = Join-Path $PSScriptRoot "sync-hooks-to-cursor.ps1"
+if (Test-Path $syncScript) {
+    & $syncScript -Destination $HooksDir
+} else {
+    Write-Warning "sync-hooks-to-cursor.ps1 fehlt - pruefe manuell: $HooksDir"
+}
 
 if (-not (Test-Path (Join-Path $HooksDir "pre-commit"))) {
-    Write-Error "Hooks nicht gefunden: $HooksDir"
+    Write-Error "Hooks nicht gefunden: $HooksDir (sync-hooks-to-cursor.ps1 ausführen)"
     exit 1
 }
 
-if (-not (Test-Path (Join-Path $HooksDir "denylist.txt"))) {
-    $example = Join-Path $HooksDir "denylist.example.txt"
-    if (Test-Path $example) {
-        Copy-Item $example (Join-Path $HooksDir "denylist.txt")
-        Write-Host "  -> denylist.txt aus denylist.example.txt erstellt - bitte lokal anpassen." -ForegroundColor Yellow
-    }
-}
+$HooksDirUnix = ($HooksDir -replace '\\', '/')
 
-Write-Host "Hooks-Verzeichnis: $HooksDir"
+Write-Host ""
+Write-Host "Hooks-Verzeichnis (Laufzeit): $HooksDir"
 Write-Host "Scanne Repos unter: $Root"
 Write-Host ""
 
@@ -67,6 +68,9 @@ Get-ChildItem -Path $Root -Directory | ForEach-Object {
 
 Write-Host ""
 Write-Host "Fertig: $installed Repos mit Hooks, $skipped Fehler."
+Write-Host ""
+Write-Host "Hook-Skripte im Repo ändern -> .\scripts\sync-hooks-to-cursor.ps1"
+Write-Host "Denylist bearbeiten -> $HooksDir\denylist.txt"
 Write-Host ""
 Write-Host "Optional: Gitleaks installieren für erweiterten Secret-Scan:"
 Write-Host "  winget install Gitleaks.Gitleaks"
