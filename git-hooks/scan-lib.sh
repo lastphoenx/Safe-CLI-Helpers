@@ -51,23 +51,117 @@ _removed_lines_contain_pattern() {
   return 1
 }
 
-# RHS von password=/secret=/token=: kein Klartext-Secret, sondern Code/Typ/leer.
-_secret_rhs_is_code_not_literal() {
+# Keys für Secret-Zuweisungen (Groß/Klein egal — siehe nocasematch in pre-commit/pre-push).
+# Erweitern: Wort hier + Kurz erläutern in docs/git-hooks.md.
+_SECRET_ASSIGNMENT_KEY_RE='(passwort|password|secret|api[-_]?key|client[-_]?secret|auth[-_]?token|access[-_]?token|private[-_]?key)'
+
+# totp_secret=?, password_login= — Treffer nur auf dem Wort «secret»/«password», Spalten/Flag im Identifier.
+_secret_match_is_sql_or_json_suffix() {
+  local line="$1" keyval="$2"
+  local prefix="${line%%"$keyval"*}"
+  [[ "${prefix: -1}" == "_" ]] || return 1
+  local key="${keyval%%=*}"
+  [[ "$key" == secret || "$key" == password ]]
+}
+
+# RHS erlaubt (Code, Platzhalter, Bind-?) — sonst Block.
+_secret_rhs_allowed() {
+  local val="$1"
+  local inner lval
+  _secret_rhs_is_bind_placeholder "$val" && return 0
+  if [[ "$val" == \"*\" ]] || [[ "$val" == \'*\' ]]; then
+    inner="${val:1:${#val}-2}"
+    [ "${#inner}" -le 80 ] && [[ "$inner" == *: ]] && return 0
+  fi
+  lval="${val,,}"
+  _secret_rhs_is_code_not_literal "$lval" && return 0
+  _secret_rhs_is_placeholder "$val" && return 0
+  _secret_rhs_is_env_var_reference "$val" && return 0
+  return 1
+}
+
+# Eine Zeile: Key:value / Key=value prüfen. 0 = ok, 1 = blockiert (Meldung schon ausgegeben).
+_check_secret_assignment_in_line() {
+  local file="$1" line="$2" lineno="$3"
+  local keyval word val shown
+  local keys="${_SECRET_ASSIGNMENT_KEY_RE}"
+
+  # Doppelpunkt: Typannotation, JS-Property (password: str, password: field(...)).
+  if [[ "$line" =~ ${keys}[[:space:]]*:[[:space:]]*[^[:space:]#]+ ]]; then
+    keyval="${BASH_REMATCH[0]}"
+    word="${BASH_REMATCH[1]}"
+    val="$(_secret_assignment_rhs "$keyval")"
+    if _secret_rhs_allowed "$val"; then return 0; fi
+    shown="$(_redact_secret_text "$keyval")"
+    _report_block "$file" "$lineno" "$word" "Secret-Zuweisung, Wert ist kein Platzhalter (leer, DEIN_*, YOUR_*, changeme)" "$shown"
+    return 1
+  fi
+
+  # Gleich: kwargs, .env, SQL — kein Leerzeichen vor «=» (Prosa «Passwort = …» ignorieren).
+  if [[ "$line" =~ ${keys}=[^[:space:]#]+ ]]; then
+    keyval="${BASH_REMATCH[0]}"
+    word="${BASH_REMATCH[1]}"
+    if _secret_match_is_sql_or_json_suffix "$line" "$keyval"; then return 0; fi
+    val="$(_secret_assignment_rhs "$keyval")"
+    if _secret_rhs_allowed "$val"; then return 0; fi
+    shown="$(_redact_secret_text "$keyval")"
+    _report_block "$file" "$lineno" "$word" "Secret-Zuweisung, Wert ist kein Platzhalter (leer, DEIN_*, YOUR_*, changeme)" "$shown"
+    return 1
+  fi
+  return 0
+}
+
+# Kürzt RHS nach Regex-Treffer (z. B. password=PW) in langen Aufrufen).
+_secret_rhs_normalize() {
   local v="$1"
   v="${v#"${v%%[![:space:]]*}"}"
   v="${v%"${v##*[![:space:]]}"}"
   v="${v%%#*}"
   v="${v%"${v##*[![:space:]]}"}"
+  if [[ "$v" =~ ^[a-zA-Z_][a-zA-Z0-9_]* ]]; then
+    v="${BASH_REMATCH[0]}"
+  elif [[ "$v" =~ ^\{ ]]; then
+    :
+  elif [[ "$v" =~ ^[a-zA-Z_][a-zA-Z0-9_.]*\( ]]; then
+    :
+  elif [[ "$v" =~ ^[a-zA-Z_][a-zA-Z0-9_.]*\. ]]; then
+    :
+  else
+    v="${v%%[,;\)\]\}]*}"
+  fi
+  echo "$v"
+}
+
+# SQL/DB-Bind-Platzhalter (kein Klartext im Quelltext).
+_secret_rhs_is_bind_placeholder() {
+  local v="$1"
+  v="${v#"${v%%[![:space:]]*}"}"
+  v="${v%"${v##*[![:space:]]}"}"
+  case "$v" in
+    ?|%s|%d|%i|%f) return 0 ;;
+  esac
+  [[ "$v" =~ ^:[a-zA-Z_][a-zA-Z0-9_]*$ ]] && return 0
+  [[ "$v" =~ ^\$[0-9]+$ ]] && return 0
+  return 1
+}
+
+# RHS von password=/secret=/token=: kein Klartext-Secret, sondern Code/Typ/leer.
+_secret_rhs_is_code_not_literal() {
+  local v="$1"
+  v="$(_secret_rhs_normalize "$v")"
   [ -z "$v" ] && return 0
   case "$v" in
     str|int|bool|float|bytes|None|Any|Path|Optional*|dict|list|tuple|Mapping|Sequence|Callable*)
       return 0 ;;
   esac
+  [[ "$v" =~ ^\{ ]] && return 0
+  [[ "$v" =~ ^\[ ]] && return 0
   [[ "$v" =~ ^[a-zA-Z_][a-zA-Z0-9_.]*\(\) ]] && return 0
-  [[ "$v" =~ ^[a-zA-Z_][a-zA-Z0-9_.]*\(.*\) ]] && return 0
+  [[ "$v" =~ ^[a-zA-Z_][a-zA-Z0-9_.]*\( ]] && return 0
   [[ "$v" =~ ^os\.getenv\( ]] && return 0
   [[ "$v" =~ ^self\.[a-zA-Z_] ]] && return 0
   [[ "$v" =~ ^cfg\.[a-zA-Z_] ]] && return 0
+  [[ "$v" =~ ^[a-zA-Z_][a-zA-Z0-9_.]*\.[a-zA-Z0-9_.]+ ]] && return 0
   [[ "$v" =~ ^[a-zA-Z_][a-zA-Z0-9_]*$ ]] && return 0
   return 1
 }
@@ -117,35 +211,78 @@ _secret_assignment_rhs() {
   echo "$val"
 }
 
+# Eine Zeile pro Treffer: Hook, Datei, Zeile, Wort. Secret-Werte nie im Klartext.
+_report_block() {
+  local file="$1" lineno="$2" word="$3" why="$4" text="$5"
+  [ -n "$lineno" ] || lineno="?"
+  echo -e "${RED:-}BLOCKIERT${NC:-} ${HOOK_LABEL:-hook}" >&2
+  echo "  Datei: ${file}" >&2
+  echo "  Zeile: ${lineno}" >&2
+  echo "  Wort:  ${word}" >&2
+  echo "  Grund: ${why}" >&2
+  if [ -n "$text" ]; then
+    echo "  Text:  ${text}" >&2
+  fi
+}
+
+_redact_secret_text() {
+  local keyval="$1"
+  if [[ "$keyval" == *"="* ]]; then
+    echo "${keyval%%=*}=***"
+  else
+    echo "${keyval%%:*}: ***"
+  fi
+}
+
+_risky_word_for_path() {
+  local p="$1"
+  case "$p" in
+    *.pem) echo ".pem" ;;
+    *.key) echo ".key" ;;
+    *.p12) echo ".p12" ;;
+    *.pfx) echo ".pfx" ;;
+    *)
+      if [[ "$p" == *".env"* ]]; then echo ".env"
+      elif [[ "$p" == */state/* || "$p" == state/* ]]; then echo "state/"
+      elif [[ "$p" == *categories.private.txt ]]; then echo "categories.private.txt"
+      elif [[ "$p" == *categories.txt ]]; then echo "categories.txt"
+      elif [[ "$p" == *id_rsa* ]]; then echo "id_rsa"
+      elif [[ "$p" == *secrets.json ]]; then echo "secrets.json"
+      elif [[ "$p" == *credentials* ]]; then echo "credentials"
+      else echo "sensibler Dateiname"
+      fi
+      ;;
+  esac
+}
+
 # Prüft eine hinzugefügte Zeile. Entfernte Zeilen derselben Datei im Diff
 # dürfen dieselben Muster enthalten (Cleanup-Commit) — blockiert nur NEUE Einführung.
 _check_added_line() {
   local file="$1"
   local line="$2"
   local removed="$3"
-  local pattern keyval val lval
+  local lineno="${4:-?}"
+  local pattern
 
   # Secret-Zeilen: nie über Allowlist-Substring umgehen (PII-Allowlist gilt nur unten).
   # Markdown-Doku: keine Secret-Regex (Beispiele in Backticks); Keys in Code/.env bleiben geschützt.
   case "$file" in
     *.md|*.mdc) ;;
     *)
-  if [[ "$line" =~ ([Pp][Aa][Ss][Ss]([Ww][Oo][Rr][Tt])|[Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Ss][Ee][Cc][Rr][Ee][Tt]|[Aa][Pp][Ii][_-]?[Kk][Ee][Yy]|[Cc][Ll][Ii][Ee][Nn][Tt][_-]?[Ss][Ee][Cc][Rr][Ee][Tt]|[Aa][Uu][Tt][Hh][_-]?[Tt][Oo][Kk][Ee][Nn]|[Aa][Cc][Cc][Ee][Ss][Ss][_-]?[Tt][Oo][Kk][Ee][Nn]|[Pp][Rr][Ii][Vv][Aa][Tt][Ee][_-]?[Kk][Ee][Yy])[[:space:]]*[:=][[:space:]]*[^[:space:]#]+ ]]; then
-    keyval="${BASH_REMATCH[0]}"
-    val="$(_secret_assignment_rhs "$keyval")"
-    lval="${val,,}"
-    _secret_rhs_is_code_not_literal "$lval" && return 0
-    _secret_rhs_is_placeholder "$val" && return 0
-    _secret_rhs_is_env_var_reference "$val" && return 0
-    echo -e "${RED}BLOCKIERT${NC} ${file} — Secret-Zuweisung ohne erlaubten Platzhalter (DEIN_*, YOUR_*, leer, changeme, …)" >&2
-    echo "  → ${line}" >&2
-    return 1
-  fi
-  ;;
+      _check_secret_assignment_in_line "$file" "$line" "$lineno" || return 1
+    ;;
   esac
 
-  if [[ "$line" == *"BEGIN PRIVATE KEY"* || "$line" == *"BEGIN RSA PRIVATE KEY"* || "$line" == *"BEGIN OPENSSH PRIVATE KEY"* ]]; then
-    echo -e "${RED}BLOCKIERT${NC} ${file} — Private Key im Inhalt" >&2
+  if [[ "$line" == *"BEGIN OPENSSH PRIVATE KEY"* ]]; then
+    _report_block "$file" "$lineno" "BEGIN OPENSSH PRIVATE KEY" "Private-Key-Block" ""
+    return 1
+  fi
+  if [[ "$line" == *"BEGIN RSA PRIVATE KEY"* ]]; then
+    _report_block "$file" "$lineno" "BEGIN RSA PRIVATE KEY" "Private-Key-Block" ""
+    return 1
+  fi
+  if [[ "$line" == *"BEGIN PRIVATE KEY"* ]]; then
+    _report_block "$file" "$lineno" "BEGIN PRIVATE KEY" "Private-Key-Block" ""
     return 1
   fi
 
@@ -162,8 +299,7 @@ _check_added_line() {
       if _removed_lines_contain_pattern "$removed" "$pattern"; then
         continue
       fi
-      echo -e "${RED}BLOCKIERT${NC} ${file} — privater String «${pattern}» (neu eingeführt)" >&2
-      echo "  → ${line}" >&2
+      _report_block "$file" "$lineno" "$pattern" "Denylist, neu in dieser Änderung" "$line"
       return 1
     fi
   done
@@ -178,16 +314,23 @@ _check_line() {
 # Scannt hinzugefügte Zeilen aus Unified-Diff (stdin oder $1). Kein Voll-Diff in RAM.
 _scan_unified_diff_loop() {
   local current="" line content blocked=0
-  local removed_buf=""
+  local removed_buf="" new_lineno=0
 
   while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in
       "+++ b/"*)
         current="${line#+++ b/}"
         removed_buf=""
+        new_lineno=0
         case "$current" in git-hooks/*|/dev/null) current="" ;; esac
         ;;
-      "+++ "*) current="" ; removed_buf="" ;;
+      "+++ "*) current="" ; removed_buf="" ; new_lineno=0 ;;
+      "@@ "*)
+        new_lineno=0
+        if [[ "$line" =~ \+([0-9]+) ]]; then
+          new_lineno="${BASH_REMATCH[1]}"
+        fi
+        ;;
       "-"*)
         [ -z "$current" ] && continue
         content="${line#-}"
@@ -196,7 +339,12 @@ _scan_unified_diff_loop() {
       "+"*)
         [ -z "$current" ] && continue
         content="${line#+}"
-        _check_added_line "$current" "$content" "$removed_buf" || blocked=1
+        _check_added_line "$current" "$content" "$removed_buf" "$new_lineno" || blocked=1
+        new_lineno=$((new_lineno + 1))
+        ;;
+      " "*)
+        [ -z "$current" ] && continue
+        new_lineno=$((new_lineno + 1))
         ;;
     esac
   done
@@ -221,8 +369,10 @@ scan_commit_tree() {
   while IFS= read -r f || [ -n "$f" ]; do
     [ -z "$f" ] && continue
     case "$f" in git-hooks/*) continue ;; esac
+    local n=0
     while IFS= read -r content || [ -n "$content" ]; do
-      _check_added_line "$f" "$content" "" || blocked=1
+      n=$((n + 1))
+      _check_added_line "$f" "$content" "" "$n" || blocked=1
     done < <(git show "$sha:$f" 2>/dev/null || true)
   done < <(git diff-tree --no-commit-id --name-only -r "$sha" 2>/dev/null || true)
   return "$blocked"
@@ -237,7 +387,12 @@ _check_risky_filenames() {
     | grep -vE '(^|/)categories\.example\.txt$' \
     | grep -E '\.env($|\.|/)|(^|/)state/|(^|/)categories\.txt$|(^|/)categories\.private\.txt$|\.pem$|\.key$|(^|/)credentials(\.|$)|id_rsa($|\.|/)|\.p12$|\.pfx$|secrets\.json$' || true)
   if [ -n "$risky" ]; then
-    echo -e "${RED}ABBRUCH: Sensible Dateien dürfen nicht committed werden (.env, categories.txt, Keys, state/, credentials).${NC}" >&2
+    local path word
+    while IFS= read -r path || [ -n "$path" ]; do
+      [ -z "$path" ] && continue
+      word="$(_risky_word_for_path "$path")"
+      _report_block "$path" "—" "$word" "Dateiname ist gesperrt (.env, Key, state/, credentials, secrets.json). *.env.example bleibt erlaubt." ""
+    done <<< "$risky"
     return 1
   fi
   return 0

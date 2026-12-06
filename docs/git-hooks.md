@@ -16,10 +16,15 @@ Hooks prüfen **nur neu hinzugefügte Zeilen** (Diff). History wird nicht automa
 
 ## Schnellstart
 
+**Laufzeit:** Hooks liegen unter **`C:\cursor-hooks`** (lokal, nicht OneDrive). Quelle im Repo: `Safe-CLI-Helpers/git-hooks/`.
+
 ```powershell
 cd Safe-CLI-Helpers
-.\scripts\install-git-hooks.ps1
+.\scripts\sync-hooks-to-cursor.ps1    # Skripte ins Laufzeit-Verzeichnis
+.\scripts\install-git-hooks.ps1       # core.hooksPath -> C:/cursor-hooks
 ```
+
+Nach Änderungen an Hook-Skripten im Repo: **`sync-hooks-to-cursor.ps1`** erneut ausführen.
 
 Oder einzelnes Repo:
 
@@ -29,12 +34,13 @@ python tools/gix.py protect install
 
 ## Denylist (lokal, nicht im Repo)
 
-Persönliche Muster stehen in **`git-hooks/denylist.txt`** — diese Datei ist **gitignored** und wird nicht gepusht.
+Persönliche Muster stehen in **`C:\cursor-hooks\denylist.txt`** (Laufzeit, nicht OneDrive). Im Repo nur Vorlage: `git-hooks/denylist.example.txt` (`git-hooks/denylist.txt` bleibt gitignored).
 
 ```powershell
-cd Safe-CLI-Helpers\git-hooks
-copy denylist.example.txt denylist.txt
-# denylist.txt lokal bearbeiten
+notepad C:\cursor-hooks\denylist.txt
+# Nach Repo-Änderung an Skripten:
+cd Safe-CLI-Helpers
+.\scripts\sync-hooks-to-cursor.ps1
 ```
 
 Im Repo liegt nur `denylist.example.txt` (Platzhalter-Format, ohne echte Namen).
@@ -44,6 +50,8 @@ Im Repo liegt nur `denylist.example.txt` (Platzhalter-Format, ohne echte Namen).
 Nur **PII-Denylist**: wenn eine Zeile wegen `denylist.txt` blockiert würde, aber einen **generischen** Beispiel-String enthält (`example.com`, `PersonA`, …) → erlaubt.
 
 **Nicht** für Secret-Zeilen: `PASSWORD=…` wird **nur** erlaubt wenn der **Wert** ein Standard-Platzhalter ist (siehe unten) — nie weil irgendwo im File ein Allowlist-Substring vorkommt.
+
+**Implementierung (lesbar):** `scan-lib.sh` → Konstante `_SECRET_ASSIGNMENT_KEY_RE` (Wörter `password`, `passwort`, `secret`, …) plus `nocasematch` in den Hooks; Hilfsfunktionen `_check_secret_assignment_in_line`, `_secret_rhs_allowed`, `_secret_match_is_sql_or_json_suffix`.
 
 ## Secret-Platzhalter (einheitlich)
 
@@ -62,7 +70,13 @@ Alles andere (`=a3rEF_a1_saP3`) → **Block**. Kein Whitelisten von **Variablenn
 
 **Docker Compose:** `environment: POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}` — erlaubt über **Referenz-Regex**, nicht über Allowlist-Substring.
 
-Code-Zuweisungen: Typen, Funktionsaufrufe, `os.getenv(...)` — keine Klartext-Literale.
+Code-Zuweisungen: Typen, Funktionsaufrufe, `os.getenv(...)`, **Keyword-Args** (`password=PW` — **ohne** Leerzeichen vor `=`), JS-Properties (`password: field(...)`), SQL-Bind (`totp_secret=?`). Prosa wie «Passwort = das vorläufige» in UI-Strings wird **nicht** als Zuweisung gewertet (Leerzeichen vor `=`).
+
+| Extra erlaubt (RHS) | Beispiel |
+|---------------------|----------|
+| DB-Bind | `?`, `%s`, `:name`, `$1` |
+| Spalte `*_secret=` | `UPDATE … SET totp_secret=?` |
+| Kurzer UI-Prompt in Quotes | `"Kennwort: "` |
 
 **Cursor Auto-review** ist getrennt (Freigabe für Agent-Push auf `main`) — nicht dieser Hook.
 
@@ -80,6 +94,21 @@ Zusätzlich blockiert der Hook **`categories.txt`** (nur `categories.example.txt
 
 Persönliche Denylist/Allowlist-Muster und Homelab-PII-Referenzen: nur im privaten `doku`-Repo
 (siehe `doku/ops/safe-cli-homelab-hooks.md`), **nicht** in Safe-CLI-Helpers (öffentlich).
+
+## Meldung im Terminal
+
+Jeder Treffer ist ein Block. Secret-Werte werden als `***` gezeigt, das auslösende Wort bleibt lesbar.
+
+```text
+BLOCKIERT pre-push
+  Datei: bot/demo.py
+  Zeile: 12
+  Wort:  password
+  Grund: Secret-Zuweisung, Wert ist kein Platzhalter (leer, DEIN_*, YOUR_*, changeme)
+  Text:  password=***
+```
+
+Denylist-Treffer nutzen dasselbe Schema (`Wort:` = Eintrag aus `denylist.txt`). Gesperrte Dateinamen haben `Zeile: —` und als `Wort:` zum Beispiel `.env` oder `state/`.
 
 ## Was blockiert wird
 
